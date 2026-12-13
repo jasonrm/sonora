@@ -9,6 +9,7 @@ use futures::stream::{self, StreamExt as _};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Task, WeakEntity};
 use logic::live::ListenMode;
 use logic::station::{self, unheard};
+use logic::volume::VolumeCurve;
 use music::connect::{self, Command, Repeat};
 use music::features::{AiMarks, CollectionRadio, Radio};
 use music::vault::Vault;
@@ -124,7 +125,6 @@ const SEEK_STEP: Duration = Duration::from_secs(5);
 /// reports the track as ended. Apple's license asks for renewal 13 minutes after it is issued,
 /// and that clock starts at the load rather than the pause, so this leaves room for a long track.
 const STALE_PAUSE: Duration = Duration::from_secs(5 * 60);
-const TAPER_DB: f32 = 50.;
 /// A level this low counts as muted, matching the player's volume button.
 const MUTE_THRESHOLD: f32 = 0.001;
 /// How often a volume drag sends its level to the other device that has playback.
@@ -256,15 +256,6 @@ fn shifted(base: Duration, seconds: f64) -> Duration {
     match seconds >= 0. {
         true => base.saturating_add(Duration::from_secs_f64(seconds)),
         false => base.saturating_sub(Duration::from_secs_f64(-seconds)),
-    }
-}
-
-/// The linear gain for a volume level, on a decibel taper that spans `TAPER_DB` and is silent
-/// at zero.
-fn gain(level: f32) -> f32 {
-    match level.clamp(0., 1.) {
-        level if level <= 0. => 0.,
-        level => 10f32.powf(TAPER_DB * (level - 1.) / 20.),
     }
 }
 
@@ -700,6 +691,7 @@ pub struct Playback {
     queue: Entity<Queue>,
     settings: Entity<AppSettings>,
     level: f32,
+    volume_curve: VolumeCurve,
     mute: MuteMemory,
     /// The level the volume slider is being dragged to, heard and shown but not yet saved.
     sliding: Option<Slide>,
@@ -904,7 +896,16 @@ impl Playback {
         })
         .detach();
 
+        cx.observe(&settings, |this, settings, cx| {
+            let curve = settings.read(cx).volume_curve();
+            if curve != this.volume_curve {
+                this.change_volume_curve(curve, cx);
+            }
+        })
+        .detach();
+
         let level = settings.read(cx).volume();
+        let volume_curve = settings.read(cx).volume_curve();
         let normalisation = settings.read(cx).normalisation();
         let gapless = settings.read(cx).gapless();
         let transcode = settings.read(cx).transcode();
@@ -930,6 +931,7 @@ impl Playback {
             queue,
             settings,
             level,
+            volume_curve,
             mute: MuteMemory::default(),
             sliding: None,
             normalisation,
@@ -3592,7 +3594,29 @@ impl Playback {
 
     /// The gain the volume applies, 1 at full volume.
     pub fn volume_gain(&self) -> f32 {
-        gain(self.level)
+        self.volume_curve.gain(self.level)
+    }
+
+    /// Change the local slider scale without a jump in loudness, even on unmute.
+    fn change_volume_curve(&mut self, curve: VolumeCurve, cx: &mut Context<Self>) {
+        let previous = self.volume_curve;
+        let remap = |level| curve.level_for_gain(previous.gain(level));
+        self.level = remap(self.level);
+        if let Some(slide) = &mut self.sliding
+            && slide.device.is_none()
+        {
+            slide.level = remap(slide.level);
+        }
+        if self.mute.target.is_none() {
+            self.mute.restore = self.mute.restore.map(remap);
+        }
+        self.settings.update(cx, |settings, cx| {
+            let saved = remap(settings.volume());
+            settings.set_volume(saved, cx);
+        });
+        self.volume_curve = curve;
+        self.apply_gain();
+        cx.notify();
     }
 
     pub fn set_volume(&mut self, level: f32, cx: &mut Context<Self>) {
@@ -3693,7 +3717,7 @@ impl Playback {
 
     /// Sends the gain for the current level to both engines.
     fn apply_gain(&self) {
-        let level = gain(self.level);
+        let level = self.volume_gain();
         if let Some(engine) = self.engine.as_ref() {
             engine.set_gain(level);
         }
@@ -4114,7 +4138,7 @@ impl Playback {
         PlaybackConfig {
             tuning: self.tuning(),
             position_interval: POSITION_INTERVAL,
-            gain: gain(self.level),
+            gain: self.volume_gain(),
             equalizer: self.equalizer.clone(),
             meter: self.meter.clone(),
             analyzer: self.analyzer.clone(),
@@ -4899,39 +4923,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        DEFAULT_UNMUTE_VOLUME, LiveClock, MuteMemory, VOLUME_STEP, gain, seek_target, volume_after,
+        DEFAULT_UNMUTE_VOLUME, LiveClock, MuteMemory, VOLUME_STEP, seek_target, volume_after,
     };
-
-    #[test]
-    fn never_amplifies_past_unity() {
-        assert_eq!(gain(1.), 1.);
-        for step in 0..=100 {
-            assert!(gain(step as f32 / 100.) <= 1.);
-        }
-    }
-
-    #[test]
-    fn silences_a_closed_slider() {
-        assert_eq!(gain(0.), 0.);
-        assert_eq!(gain(-1.), 0.);
-        assert_eq!(gain(2.), 1.);
-    }
-
-    #[test]
-    fn rises_with_the_slider() {
-        let mut last = gain(0.);
-        for step in 1..=100 {
-            let next = gain(step as f32 / 100.);
-            assert!(next > last, "gain fell at {step}");
-            last = next;
-        }
-    }
-
-    #[test]
-    fn halves_the_slider_to_the_taper_midpoint() {
-        let expected = 10f32.powf(-super::TAPER_DB / 40.);
-        assert!((gain(0.5) - expected).abs() < 1e-6);
-    }
 
     #[test]
     fn mute_restores_the_last_volume_and_repeated_switches_are_safe() {

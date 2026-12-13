@@ -7,7 +7,7 @@ use i18n::t;
 use music::drm::Origin;
 use music::features::{AiMarks, SkipSegments, Transcodes};
 use music::{Codec, Encoding, Offer, Quality, Transcode};
-use state::{CdmState, Shelf, Sleep, SoloistState};
+use state::{CdmState, Shelf, Sleep, SoloistState, VolumeCurve};
 use ui::{ActiveTheme as _, Button, Label, MenuItem, OptionCard, Picker, Scrubber, Switch, Text};
 
 use super::Row;
@@ -36,7 +36,7 @@ impl SettingsView {
     pub(super) fn playback_groups(&self, cx: &App) -> Vec<Group> {
         let session = self.session.read(cx);
         let features = session.features_of(Shelf::Streaming);
-        let mut playing = vec![Slot::Normalisation, Slot::Gapless];
+        let mut playing = vec![Slot::PerceptualVolume, Slot::Normalisation, Slot::Gapless];
         if features.has::<dyn SkipSegments>() {
             playing.push(Slot::SponsorBlock);
         }
@@ -72,6 +72,22 @@ impl SettingsView {
     pub(super) fn widevine_detail(&self, cx: &App) -> SharedString {
         let (detail, _) = widevine_copy(self.drm.read(cx).state());
         i18n::lookup(detail, None)
+    }
+
+    pub(super) fn perceptual_volume_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.settings.read(cx).volume_curve() == VolumeCurve::Perceptual;
+        Row::switch(
+            t!("settings-perceptual-volume"),
+            Switch::new("perceptual-volume", on).on_click(cx.listener(move |this, _, _, cx| {
+                let curve = match on {
+                    true => VolumeCurve::Decibel,
+                    false => VolumeCurve::Perceptual,
+                };
+                this.settings
+                    .update(cx, |settings, cx| settings.set_volume_curve(curve, cx));
+            })),
+        )
+        .into_any_element()
     }
 
     pub(super) fn playback_row(&self, cx: &mut Context<Self>) -> AnyElement {

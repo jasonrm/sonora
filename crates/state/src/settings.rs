@@ -29,6 +29,7 @@ use gpui::{
     App, Bounds, Context, DisplayId, EventEmitter, Pixels, Size, Subscription, Task, Window,
     WindowBounds, point, px, size,
 };
+use logic::volume::VolumeCurve;
 use lyrics::LOCAL;
 use music::{Codec, Quality, Transcode, WritingSystem};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
@@ -620,6 +621,7 @@ struct Visualizer {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct Playback {
+    volume_curve: VolumeCurve,
     normalisation: bool,
     gapless: bool,
     sponsorblock: bool,
@@ -1054,6 +1056,7 @@ impl Default for Visualizer {
 impl Default for Playback {
     fn default() -> Self {
         Self {
+            volume_curve: VolumeCurve::default(),
             normalisation: false,
             gapless: true,
             sponsorblock: false,
@@ -1565,6 +1568,10 @@ impl AppSettings {
 
     pub fn volume(&self) -> f32 {
         self.state.volume.clamp(0., 1.)
+    }
+
+    pub fn volume_curve(&self) -> VolumeCurve {
+        self.values.playback.volume_curve
     }
 
     pub fn normalisation(&self) -> bool {
@@ -2318,6 +2325,11 @@ impl AppSettings {
     pub fn set_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
         self.state.volume = volume.clamp(0., 1.);
         self.save_state_quietly(cx);
+    }
+
+    pub fn set_volume_curve(&mut self, curve: VolumeCurve, cx: &mut Context<Self>) {
+        self.values.playback.volume_curve = curve;
+        self.schedule_save(cx);
     }
 
     pub fn set_normalisation(&mut self, normalisation: bool, cx: &mut Context<Self>) {

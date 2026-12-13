@@ -91,6 +91,7 @@ pub use listening::{
 };
 pub use logging::log_file;
 pub use logic::live::ListenMode;
+pub use logic::volume::VolumeCurve;
 pub use lyrics::{Lyrics, LyricsState};
 pub use music::connect::{Elsewhere, Repeat};
 pub use network::{Network, Reconnected};
